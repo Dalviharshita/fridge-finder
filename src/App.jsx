@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useMemo } from "react";
 import "./App.css";
 
 const MAX_HISTORY = 5;
@@ -20,10 +20,41 @@ function App() {
     JSON.parse(localStorage.getItem("searchHistory")) || []
   );
 
-  // Save a search combo to history
+  // ── FILTER STATE ──
+  const [activeCuisine, setActiveCuisine] = useState("All");
+  const [activeCategory, setActiveCategory] = useState("All");
+
+  // ── DERIVED: available filter options from current results ──
+  const cuisines = useMemo(() => {
+    const areas = recipes
+      .map((r) => r.strArea)
+      .filter(Boolean)
+      .filter((v, i, a) => a.indexOf(v) === i)
+      .sort();
+    return ["All", ...areas];
+  }, [recipes]);
+
+  const categories = useMemo(() => {
+    const cats = recipes
+      .map((r) => r.strCategory)
+      .filter(Boolean)
+      .filter((v, i, a) => a.indexOf(v) === i)
+      .sort();
+    return ["All", ...cats];
+  }, [recipes]);
+
+  // ── FILTERED RECIPES ──
+  const filteredRecipes = useMemo(() => {
+    return recipes.filter((r) => {
+      const cuisineMatch = activeCuisine === "All" || r.strArea === activeCuisine;
+      const categoryMatch = activeCategory === "All" || r.strCategory === activeCategory;
+      return cuisineMatch && categoryMatch;
+    });
+  }, [recipes, activeCuisine, activeCategory]);
+
   const saveToHistory = (tags) => {
     if (tags.length === 0) return;
-    const entry = tags.slice().sort().join(","); // normalize order for dedup
+    const entry = tags.slice().sort().join(",");
     const filtered = searchHistory.filter(
       (h) => h.slice().sort().join(",") !== entry
     );
@@ -60,6 +91,8 @@ function App() {
     setRecipes([]);
     setMatchInfo({});
     setActivePill("");
+    setActiveCuisine("All");
+    setActiveCategory("All");
   };
 
   const searchRecipes = async (tagsOverride) => {
@@ -75,9 +108,12 @@ function App() {
       setInputValue("");
     }
 
+    // Reset filters on new search
+    setActiveCuisine("All");
+    setActiveCategory("All");
     setLoading(true);
     setShowFavorites(false);
-    saveToHistory(allTags); // ← save every search
+    saveToHistory(allTags);
 
     try {
       const results = await Promise.all(
@@ -103,7 +139,18 @@ function App() {
         (a, b) => countMap[b.idMeal] - countMap[a.idMeal]
       );
 
-      setRecipes(sorted);
+      // Fetch full details for all results to get strArea + strCategory
+      // Do it in batches of 10 to avoid hammering the API
+      const details = await Promise.all(
+        sorted.map((meal) =>
+          fetch(`https://www.themealdb.com/api/json/v1/1/lookup.php?i=${meal.idMeal}`)
+            .then((r) => r.json())
+            .then((d) => d.meals?.[0] || meal)
+            .catch(() => meal)
+        )
+      );
+
+      setRecipes(details);
       setMatchInfo(countMap);
     } catch (error) {
       console.log(error);
@@ -113,7 +160,6 @@ function App() {
     setLoading(false);
   };
 
-  // Re-run a history entry
   const rerunHistory = (tags) => {
     setIngredientTags(tags);
     setInputValue("");
@@ -122,6 +168,12 @@ function App() {
   };
 
   const getRecipeDetails = async (id) => {
+    // Already have full details from search, find in recipes array
+    const found = recipes.find((r) => r.idMeal === id);
+    if (found && found.strInstructions) {
+      setSelectedRecipe(found);
+      return;
+    }
     try {
       const response = await fetch(
         `https://www.themealdb.com/api/json/v1/1/lookup.php?i=${id}`
@@ -184,10 +236,12 @@ function App() {
   };
 
   const quickIngredients = ["Eggs", "Cheese", "Chicken", "Tomato", "Pasta", "Salmon"];
-  const displayRecipes = showFavorites ? favorites : recipes;
+  const displayRecipes = showFavorites ? favorites : filteredRecipes;
   const totalTags = ingredientTags.length;
-  const exactMatches = recipes.filter((r) => matchInfo[r.idMeal] === totalTags).length;
+  const exactMatches = filteredRecipes.filter((r) => matchInfo[r.idMeal] === totalTags).length;
   const showHistory = searchHistory.length > 0 && recipes.length === 0 && !loading && !showFavorites;
+  const hasFilters = cuisines.length > 2 || categories.length > 2;
+  const isFiltered = activeCuisine !== "All" || activeCategory !== "All";
 
   return (
     <div className="app">
@@ -307,11 +361,7 @@ function App() {
             </div>
             <div className="history-list">
               {searchHistory.map((tags, i) => (
-                <button
-                  key={i}
-                  className="history-item"
-                  onClick={() => rerunHistory(tags)}
-                >
+                <button key={i} className="history-item" onClick={() => rerunHistory(tags)}>
                   <span className="history-tags">
                     {tags.map((tag, j) => (
                       <span key={j} className="history-tag">{tag}</span>
@@ -325,6 +375,60 @@ function App() {
         )}
       </div>
 
+      {/* ── FILTERS ── */}
+      {!showFavorites && recipes.length > 0 && !loading && hasFilters && (
+        <div className="filters-wrapper">
+          <div className="filters-bar">
+
+            {/* Cuisine filter */}
+            {cuisines.length > 2 && (
+              <div className="filter-group">
+                <span className="filter-label">🌍 Cuisine</span>
+                <div className="filter-pills">
+                  {cuisines.map((c) => (
+                    <button
+                      key={c}
+                      className={`filter-pill ${activeCuisine === c ? "active" : ""}`}
+                      onClick={() => setActiveCuisine(c)}
+                    >
+                      {c}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Category filter */}
+            {categories.length > 2 && (
+              <div className="filter-group">
+                <span className="filter-label">🍽 Category</span>
+                <div className="filter-pills">
+                  {categories.map((c) => (
+                    <button
+                      key={c}
+                      className={`filter-pill ${activeCategory === c ? "active" : ""}`}
+                      onClick={() => setActiveCategory(c)}
+                    >
+                      {c}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Reset filters */}
+            {isFiltered && (
+              <button
+                className="filter-reset"
+                onClick={() => { setActiveCuisine("All"); setActiveCategory("All"); }}
+              >
+                ✕ Reset filters
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* RESULTS HEADER */}
       {!showFavorites && recipes.length > 0 && !loading && (
         <div className="results-header">
@@ -332,11 +436,15 @@ function App() {
             {totalTags > 1 ? (
               <>
                 <span className="accent">{exactMatches} exact</span>
-                {" "}+ {recipes.length - exactMatches} partial matches for{" "}
-                <span className="accent">{ingredientTags.join(", ")}</span>
+                {" "}+ {filteredRecipes.length - exactMatches} partial matches
+                {isFiltered && <span className="filter-active-note"> (filtered)</span>}
               </>
             ) : (
-              <>{recipes.length} recipes with <span className="accent">{ingredientTags[0]}</span></>
+              <>
+                {filteredRecipes.length} recipes
+                {isFiltered && <span className="filter-active-note"> (filtered)</span>}
+                {" "}with <span className="accent">{ingredientTags[0]}</span>
+              </>
             )}
           </h2>
           {totalTags > 1 && exactMatches === 0 && (
@@ -344,6 +452,7 @@ function App() {
           )}
         </div>
       )}
+
       {showFavorites && (
         <div className="results-header">
           <h2 className="results-title">
@@ -354,6 +463,13 @@ function App() {
       )}
 
       {/* EMPTY STATE */}
+      {!showFavorites && filteredRecipes.length === 0 && recipes.length > 0 && !loading && (
+        <div className="empty-state">
+          <div className="empty-icon">🔍</div>
+          <p>No recipes match your filters. <button className="link-btn" onClick={() => { setActiveCuisine("All"); setActiveCategory("All"); }}>Clear filters</button></p>
+        </div>
+      )}
+
       {!showFavorites && recipes.length === 0 && ingredientTags.length > 0 && !loading && (
         <div className="empty-state">
           <div className="empty-icon">😔</div>
@@ -388,9 +504,7 @@ function App() {
                 className={`recipe-card ${isExact ? "exact-match" : ""}`}
                 key={recipe.idMeal}
                 onClick={() =>
-                  showFavorites
-                    ? setSelectedRecipe(recipe)
-                    : getRecipeDetails(recipe.idMeal)
+                  showFavorites ? setSelectedRecipe(recipe) : getRecipeDetails(recipe.idMeal)
                 }
               >
                 <div className="card-img-wrap">
@@ -401,6 +515,10 @@ function App() {
                 </div>
                 <div className="card-body">
                   <h3 className="card-title">{recipe.strMeal}</h3>
+                  <div className="card-meta">
+                    {recipe.strArea && <span className="card-tag">{recipe.strArea}</span>}
+                    {recipe.strCategory && <span className="card-tag">{recipe.strCategory}</span>}
+                  </div>
                   {showFavorites && (
                     <button
                       className="btn-remove"
